@@ -3,6 +3,7 @@ import platform
 import shutil
 import signal
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -110,11 +111,42 @@ def _kill_windows_tree(process: subprocess.Popen) -> None:
         process.kill()
 
 
+def _run_windows(command: str, cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
+    # A Windows pipe reader may not return partial data until every writer closes.
+    # A temporary file makes already-written output available without waiting for EOF.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            [_windows_bash(env), "-c", command],
+            cwd=cwd,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        timed_out = False
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_windows_tree(process)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass  # Cleanup is best-effort; do not wait indefinitely.
+        output_size = os.fstat(output.fileno()).st_size
+        output.seek(0)
+        stdout = output.read(output_size).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)
+
+
 def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
-    """Like subprocess.run, but kills the whole process group on timeout so no children are orphaned."""
+    """Run a command with process-tree cleanup on timeout."""
+    if os.name == "nt":
+        return _run_windows(command, cwd, env, timeout)
     process = subprocess.Popen(
-        [_windows_bash(env), "-c", command] if os.name == "nt" else command,
-        shell=os.name != "nt",
+        command,
+        shell=True,
         text=True,
         cwd=cwd,
         env=env,
@@ -127,18 +159,7 @@ def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subproces
     try:
         stdout, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, _ = process.communicate()
-        elif os.name == "nt":
-            _kill_windows_tree(process)
-            try:
-                stdout, _ = process.communicate(timeout=5)
-            except subprocess.TimeoutExpired as e:
-                # A surviving child must not keep the agent waiting indefinitely.
-                stdout = e.output or ""
-        else:
-            process.kill()
-            stdout, _ = process.communicate()
+        os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
+        stdout, _ = process.communicate()
         raise subprocess.TimeoutExpired(command, timeout, output=stdout)
     return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)

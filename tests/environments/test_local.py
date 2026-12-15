@@ -92,7 +92,7 @@ def test_local_environment_default_cwd():
     env = LocalEnvironment()
     current_dir = os.getcwd()
 
-    result = env.execute({"command": "pwd"})
+    result = env.execute({"command": "pwd -W" if os.name == "nt" else "pwd"})
     assert result["returncode"] == 0
     assert Path(result["output"].strip()).resolve() == Path(current_dir).resolve()
 
@@ -272,7 +272,8 @@ def test_local_environment_quoted_multiline_commands():
 
 
 def test_local_environment_timeout_preserves_partial_output():
-    env = LocalEnvironment(timeout=1)
+    # Allow Windows Git Bash startup time while still forcing a command timeout.
+    env = LocalEnvironment(timeout=3 if os.name == "nt" else 1)
     result = env.execute({"command": "printf 'started\\n'; sleep 10; printf 'finished\\n'"})
     assert result["returncode"] == -1
     assert "started" in result["output"]
