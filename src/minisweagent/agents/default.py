@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from minisweagent import Environment, Model, __version__
 from minisweagent.exceptions import FormatError, InterruptAgentFlow, LimitsExceeded, TimeExceeded
+from minisweagent.utils.atomic_write import atomic_write_text
 from minisweagent.utils.serialize import recursive_merge
 
 
@@ -185,6 +186,5 @@ class DefaultAgent:
         """
         data = self.serialize(*extra_dicts)
         if path:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data, indent=2))
+            atomic_write_text(path, json.dumps(data, indent=2))
         return data
