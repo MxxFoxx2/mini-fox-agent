@@ -9,11 +9,12 @@ import traceback
 from pathlib import Path
 
 from jinja2 import StrictUndefined, Template
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from minisweagent import Environment, Model, __version__
 from minisweagent.exceptions import FormatError, InterruptAgentFlow, LimitsExceeded, TimeExceeded
 from minisweagent.utils.atomic_write import atomic_write_text
+from minisweagent.utils.context import compact_observations
 from minisweagent.utils.serialize import recursive_merge
 
 
@@ -32,6 +33,10 @@ class AgentConfig(BaseModel):
     """Stop agent after this many seconds of wall-clock time. 0 means no limit."""
     max_consecutive_format_errors: int = 3
     """Exit after this many format errors in a row (0 = no limit)."""
+    compact_observation_chars: int = Field(default=0, ge=0)
+    """Characters retained from each long, old successful observation (0 disables compaction)."""
+    compact_keep_recent: int = Field(default=4, ge=0)
+    """Number of latest observations to preserve verbatim."""
     output_path: Path | None = None
     """Save the trajectory to this path."""
 
@@ -147,7 +152,12 @@ class DefaultAgent:
                 }
             )
         self.n_calls += 1
-        message = self.model.query(self.messages)
+        messages = compact_observations(
+            self.messages,
+            max_chars=self.config.compact_observation_chars,
+            keep_recent=self.config.compact_keep_recent,
+        )
+        message = self.model.query(messages)
         self.cost += message.get("extra", {}).get("cost", 0.0)
         self.add_messages(message)
         return message
