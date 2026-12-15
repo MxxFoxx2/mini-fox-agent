@@ -21,6 +21,8 @@ python -m pip install -e .
 fox --help
 ```
 
+On Windows, install [Git for Windows](https://gitforwindows.org/) to provide Git Bash. The local execution environment uses Git Bash rather than cmd.exe. If automatic detection fails, set `MSWEA_BASH_PATH` to an absolute path such as `C:\Program Files\Git\bin\bash.exe`. Do not point it to the WSL launcher. The agent still executes each command independently. Windows process-tree cleanup on timeout is best-effort, not a security sandbox.
+
 The Python import namespace and legacy CLI aliases are retained for compatibility. Install in a dedicated virtual environment rather than alongside upstream mini-swe-agent. Existing MSWEA_* configuration variables are supported; the default global config directory is separate from upstream.
 
 The first development milestone preserves checkpoints using atomic file replacement. It does not yet implement session resumption or context compaction.

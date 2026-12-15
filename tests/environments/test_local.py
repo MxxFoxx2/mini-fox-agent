@@ -71,9 +71,9 @@ def test_local_environment_custom_cwd():
     with tempfile.TemporaryDirectory() as temp_dir:
         env = LocalEnvironment(cwd=temp_dir)
 
-        result = env.execute({"command": "pwd"})
+        result = env.execute({"command": "pwd -W" if os.name == "nt" else "pwd"})
         assert result["returncode"] == 0
-        assert temp_dir in result["output"]
+        assert Path(result["output"].strip()).resolve() == Path(temp_dir).resolve()
 
 
 def test_local_environment_cwd_parameter_override():
@@ -82,9 +82,9 @@ def test_local_environment_cwd_parameter_override():
         env = LocalEnvironment(cwd=temp_dir1)
 
         # Execute with different cwd parameter
-        result = env.execute({"command": "pwd"}, cwd=temp_dir2)
+        result = env.execute({"command": "pwd -W" if os.name == "nt" else "pwd"}, cwd=temp_dir2)
         assert result["returncode"] == 0
-        assert temp_dir2 in result["output"]
+        assert Path(result["output"].strip()).resolve() == Path(temp_dir2).resolve()
 
 
 def test_local_environment_default_cwd():
@@ -94,7 +94,7 @@ def test_local_environment_default_cwd():
 
     result = env.execute({"command": "pwd"})
     assert result["returncode"] == 0
-    assert current_dir in result["output"]
+    assert Path(result["output"].strip()).resolve() == Path(current_dir).resolve()
 
 
 def test_local_environment_command_failure():
@@ -262,3 +262,19 @@ def test_local_environment_shell_features():
     result = env.execute({"command": "echo $(echo 'nested')"})
     assert result["returncode"] == 0
     assert "nested" in result["output"]
+
+
+def test_local_environment_quoted_multiline_commands():
+    env = LocalEnvironment()
+    result = env.execute({"command": "printf '%s\\n' 'hello world'\nprintf '%s\\n' \"$((3+4))\""})
+    assert result["returncode"] == 0
+    assert result["output"].splitlines() == ["hello world", "7"]
+
+
+def test_local_environment_timeout_preserves_partial_output():
+    env = LocalEnvironment(timeout=1)
+    result = env.execute({"command": "printf 'started\\n'; sleep 10; printf 'finished\\n'"})
+    assert result["returncode"] == -1
+    assert "started" in result["output"]
+    assert "finished" not in result["output"]
+    assert result["extra"]["exception_type"] == "TimeoutExpired"

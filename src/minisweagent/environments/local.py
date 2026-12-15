@@ -1,7 +1,9 @@
 import os
 import platform
+import shutil
 import signal
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -69,11 +71,50 @@ class LocalEnvironment:
         }
 
 
+def _windows_bash(env: dict[str, str]) -> str:
+    """Find Git Bash, not the Windows System32 WSL launcher."""
+    if override := env.get("MSWEA_BASH_PATH"):
+        path = Path(override)
+        if path.is_absolute() and path.is_file():
+            return str(path)
+        raise FileNotFoundError("MSWEA_BASH_PATH must point to an existing absolute Bash executable path.")
+    if git := shutil.which("git.exe", path=env.get("PATH")):
+        for parent in Path(git).parents:
+            if (bash := parent / "bin" / "bash.exe").is_file():
+                return str(bash)
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if root := env.get(key):
+            for relative in ("Git/bin/bash.exe", "Programs/Git/bin/bash.exe"):
+                if (bash := Path(root) / relative).is_file():
+                    return str(bash)
+    raise FileNotFoundError(
+        "Git Bash is required on Windows. Install Git for Windows or set MSWEA_BASH_PATH "
+        "to the absolute path of bash.exe (not the WSL launcher)."
+    )
+
+
+def _kill_windows_tree(process: subprocess.Popen) -> None:
+    # Killing Bash alone can leave children holding the output pipe open.
+    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+    try:
+        subprocess.run(
+            [str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if process.poll() is None:
+        process.kill()
+
+
 def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
     """Like subprocess.run, but kills the whole process group on timeout so no children are orphaned."""
     process = subprocess.Popen(
-        command,
-        shell=True,
+        [_windows_bash(env), "-c", command] if os.name == "nt" else command,
+        shell=os.name != "nt",
         text=True,
         cwd=cwd,
         env=env,
@@ -86,7 +127,18 @@ def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subproces
     try:
         stdout, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
-        stdout, _ = process.communicate()
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, _ = process.communicate()
+        elif os.name == "nt":
+            _kill_windows_tree(process)
+            try:
+                stdout, _ = process.communicate(timeout=5)
+            except subprocess.TimeoutExpired as e:
+                # A surviving child must not keep the agent waiting indefinitely.
+                stdout = e.output or ""
+        else:
+            process.kill()
+            stdout, _ = process.communicate()
         raise subprocess.TimeoutExpired(command, timeout, output=stdout)
     return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)
